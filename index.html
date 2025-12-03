@@ -1,0 +1,1098 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NPF Moniya Division - Criminal Records System</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Supabase CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
+    <!-- jsPDF CDN for PDF generation -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8f9fa; /* Light background */
+        }
+        .police-green {
+            background-color: #004d40; /* Deep Green - NPF inspired */
+        }
+        .police-green-text {
+            color: #004d40;
+        }
+        .police-accent {
+            background-color: #ffc107; /* Yellow/Gold Accent */
+        }
+        /* Custom scrollbar for better look */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 8px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #f1f1f1;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #004d40;
+            border-radius: 4px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #00332a;
+        }
+        /* New Auth Background Style */
+        .bg-auth-image {
+            background-image: url('https://pcrcrivers.ng/images/83a59896-b7f1-4d71-96d9-c8b024fdbdeb.jpg');
+            background-size: cover;
+            background-position: center;
+        }
+    </style>
+</head>
+<body>
+
+<!-- Main Application Container -->
+<div id="app" class="min-h-screen flex flex-col">
+    <!-- Content will be injected here by JavaScript -->
+</div>
+
+<script>
+    // --- Supabase Initialization ---
+    // Replace with your Supabase project URL and anon key
+    const SUPABASE_URL = 'https://ogduazscvdownxkczvsz.supabase.co';
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9nZHVhenNjdmRvd254a2N6dnN6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjQ3NDYxMjAsImV4cCI6MjA4MDMyMjEyMH0.fFR1q7VbL39U5faCgjsPohnjEHkqo1FkXpPgQjKF0ZU';
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-npf-crms-app';
+
+    const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    // Replace all further usage of 'supabase' with 'supabaseClient' below
+    let currentUser = null;
+    let isAuthReady = false;
+    let unsubscribeRecords = null; // For Supabase, will be a subscription object
+
+    // --- Application State ---
+    let state = {
+        view: 'login', // 'login', 'signup', 'forgot', 'dashboard', 'records', 'add_record', 'edit_record', 'automation'
+        records: [],
+        editRecord: null,
+        message: { text: '', type: 'info' }, // type: 'info', 'success', 'error'
+        isLoading: false,
+        searchQuery: '',
+        automationOutputHtml: '', // Holds the HTML for automation output
+    };
+
+
+    // Table name for Supabase
+    const recordsTable = 'records';
+
+    /**
+     * Helper to show application message (info, success, error)
+     * @param {string} text - The message text
+     * @param {string} type - 'info', 'success', 'error'
+     */
+    const showMessage = (text, type = 'info') => {
+        state.message = { text, type };
+        render();
+        setTimeout(() => {
+            state.message = { text: '', type: 'info' };
+            render();
+        }, 5000);
+    };
+    // Make showMessage available globally for inline HTML events
+    window.showMessage = showMessage;
+
+
+
+    /**
+     * Supabase Initialization and Authentication Setup
+     */
+    const initializeSupabase = async () => {
+        // Listen for auth state changes
+        supabaseClient.auth.onAuthStateChange((event, session) => {
+            currentUser = session?.user || null;
+            isAuthReady = true;
+            if (currentUser) {
+                if (state.view === 'login' || state.view === 'signup' || state.view === 'forgot') {
+                    state.view = 'dashboard';
+                }
+                startRecordListener();
+            } else {
+                if (unsubscribeRecords) {
+                    unsubscribeRecords.unsubscribe();
+                    unsubscribeRecords = null;
+                }
+                state.view = 'login';
+                state.records = [];
+            }
+            render();
+        });
+
+        // Check initial session
+        const { data: { session } } = await supabaseClient.auth.getSession();
+        currentUser = session?.user || null;
+        isAuthReady = true;
+        if (currentUser) {
+            state.view = 'dashboard';
+            startRecordListener();
+        } else {
+            state.view = 'login';
+        }
+        render();
+    };
+
+
+    /**
+     * Start real-time listener for criminal records (Supabase)
+     */
+    const startRecordListener = async () => {
+        if (!currentUser) {
+            if (unsubscribeRecords) {
+                unsubscribeRecords.unsubscribe();
+                unsubscribeRecords = null;
+            }
+            return;
+        }
+
+        // Remove previous subscription
+        if (unsubscribeRecords) {
+            unsubscribeRecords.unsubscribe();
+            unsubscribeRecords = null;
+        }
+
+        // Initial fetch
+        const { data, error } = await supabaseClient
+            .from(recordsTable)
+            .select('*');
+        if (error) {
+            showMessage('Failed to load records: ' + error.message, 'error');
+            state.records = [];
+        } else {
+            state.records = (data || []).sort((a, b) => new Date(b.arrest_date) - new Date(a.arrest_date));
+        }
+        render();
+
+        // Subscribe to changes
+        unsubscribeRecords = supabaseClient
+            .channel('public:records')
+            .on('postgres_changes', { event: '*', schema: 'public', table: recordsTable }, async (payload) => {
+                // Refetch all records on any change
+                const { data, error } = await supabaseClient
+                    .from(recordsTable)
+                    .select('*');
+                if (!error) {
+                    state.records = (data || []).sort((a, b) => new Date(b.arrest_date) - new Date(a.arrest_date));
+                    render();
+                }
+            })
+            .subscribe();
+    };
+
+    // --- Authentication Functions ---
+
+    // --- Supabase Auth Functions ---
+    const handleSignup = async (email, password) => {
+        state.isLoading = true;
+        render();
+        try {
+            const { error } = await supabaseClient.auth.signUp({ email, password });
+            if (error) throw error;
+            showMessage("Signup successful! Please check your email to confirm your account.", 'success');
+        } catch (error) {
+            console.error("Signup failed:", error);
+            showMessage(`Signup Failed: ${error.message}`, 'error');
+        } finally {
+            state.isLoading = false;
+            render();
+        }
+    };
+
+    const handleLogin = async (email, password) => {
+        state.isLoading = true;
+        render();
+        try {
+            const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+            if (error) throw error;
+            showMessage("Login successful!", 'success');
+        } catch (error) {
+            console.error("Login failed:", error);
+            showMessage(`Login Failed: ${error.message}`, 'error');
+        } finally {
+            state.isLoading = false;
+            render();
+        }
+    };
+
+    const handlePasswordReset = async (email) => {
+        state.isLoading = true;
+        render();
+        try {
+            const { error } = await supabaseClient.auth.resetPasswordForEmail(email);
+            if (error) throw error;
+            showMessage("Password reset link sent to your email.", 'info');
+            state.view = 'login';
+        } catch (error) {
+            console.error("Password reset failed:", error);
+            showMessage(`Reset Failed: ${error.message}`, 'error');
+        } finally {
+            state.isLoading = false;
+            render();
+        }
+    };
+
+    const handleSignout = async () => {
+        state.isLoading = true;
+        render();
+        try {
+            const { error } = await supabaseClient.auth.signOut();
+            if (error) throw error;
+            showMessage("Successfully signed out.", 'info');
+        } catch (error) {
+            console.error("Signout failed:", error);
+            showMessage(`Signout Failed: ${error.message}`, 'error');
+        } finally {
+            state.isLoading = false;
+            render();
+        }
+    };
+    // Make handleSignout available globally
+    window.handleSignout = handleSignout;
+
+    // --- Records Management Functions ---
+
+    const generateCaseId = () => {
+        const date = new Date();
+        const year = date.getFullYear().toString().slice(2);
+        const month = (date.getMonth() + 1).toString().padStart(2, '0');
+        const day = date.getDate().toString().padStart(2, '0');
+        const random = Math.floor(Math.random() * 900) + 100;
+        return `NPF/MON/${year}${month}${day}-${random}`;
+    };
+
+
+    const saveRecord = async (recordData) => {
+        state.isLoading = true;
+        render();
+        try {
+            if (recordData.id) {
+                // Update existing record
+                const { id, ...updatePayload } = recordData;
+                const { error } = await supabaseClient
+                    .from(recordsTable)
+                    .update({
+                        ...updatePayload,
+                        updated_at: new Date().toISOString(),
+                        updated_by: currentUser.id
+                    })
+                    .eq('id', id);
+                if (error) throw error;
+                showMessage(`Record ${recordData.case_id} updated successfully.`, 'success');
+            } else {
+                // Add new record
+                const { id, ...rest } = recordData;
+                const newRecord = {
+                    ...rest,
+                    case_id: generateCaseId(),
+                    created_at: new Date().toISOString(),
+                    created_by: currentUser.id,
+                    status: 'Pending Investigation',
+                    fullname: rest.suspect_name
+                };
+                const { error } = await supabaseClient
+                    .from(recordsTable)
+                    .insert([newRecord]);
+                if (error) throw error;
+                showMessage(`New Record (${newRecord.case_id}) added successfully.`, 'success');
+            }
+            // Refetch records after add/update
+            const { data, error: fetchError } = await supabaseClient
+                .from(recordsTable)
+                .select('*');
+            if (!fetchError) {
+                state.records = (data || []).sort((a, b) => new Date(b.arrest_date) - new Date(a.arrest_date));
+            }
+            state.view = 'records';
+        } catch (error) {
+            console.error("Saving record failed:", error);
+            showMessage(`Error saving record: ${error.message}`, 'error');
+        } finally {
+            state.isLoading = false;
+            render();
+        }
+    };
+
+
+    const deleteRecord = async (recordId) => {
+        const isConfirmed = prompt("Type 'DELETE' to confirm you want to permanently delete this record.") === 'DELETE';
+        if (!isConfirmed) return;
+
+        state.isLoading = true;
+        render();
+        try {
+            const { error } = await supabaseClient
+                .from(recordsTable)
+                .delete()
+                .eq('id', recordId);
+            if (error) throw error;
+            showMessage("Record deleted successfully.", 'success');
+            // Refetch records after delete
+            const { data, error: fetchError } = await supabaseClient
+                .from(recordsTable)
+                .select('*');
+            if (!fetchError) {
+                state.records = (data || []).sort((a, b) => new Date(b.arrest_date) - new Date(a.arrest_date));
+            }
+        } catch (error) {
+            console.error("Deleting record failed:", error);
+            showMessage(`Error deleting record: ${error.message}`, 'error');
+        } finally {
+            state.isLoading = false;
+            render();
+        }
+    };
+    // Make deleteRecord available globally
+    window.deleteRecord = deleteRecord;
+
+    /**
+     * Simulates the Case File Automation process and updates the output panel.
+     * @param {string} task - The name of the automation task
+     * @param {string} caseId - The Case ID to process
+     */
+    const simulateAutomation = (task, caseId) => {
+        const record = state.records.find(r => r.case_id.toLowerCase() === caseId.toLowerCase());
+
+        state.isLoading = true;
+        render();
+
+        setTimeout(() => {
+            state.isLoading = false;
+            let output;
+            let type;
+            let pdfText = '';
+
+            if (record) {
+                // Generate document content based on task
+                let docContent = '';
+                if (task === 'Charge Sheet') {
+                    docContent = `
+                        <h5 class="font-bold text-lg mb-2 text-blue-700">Charge Sheet</h5>
+                        <div class="text-sm text-gray-800 mb-2">Case ID: <span class="font-semibold">${record.case_id}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Suspect Name: <span class="font-semibold">${record.suspect_name}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Offense: <span class="font-semibold">${record.offense}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Arresting Officer: <span class="font-semibold">${record.arresting_officer}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Arrest Date: <span class="font-semibold">${new Date(record.arrest_date).toLocaleDateString()}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Location: <span class="font-semibold">${record.location}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Status: <span class="font-semibold">${record.status}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Notes: <span class="font-normal">${record.notes || 'N/A'}</span></div>
+                        <div class="mt-2 text-xs text-gray-500">Digitally generated on ${new Date().toLocaleString()}</div>
+                    `;
+                    pdfText = `Charge Sheet\n\nCase ID: ${record.case_id}\nSuspect Name: ${record.suspect_name}\nOffense: ${record.offense}\nArresting Officer: ${record.arresting_officer}\nArrest Date: ${new Date(record.arrest_date).toLocaleDateString()}\nLocation: ${record.location}\nStatus: ${record.status}\nNotes: ${record.notes || 'N/A'}\nGenerated: ${new Date().toLocaleString()}`;
+                } else if (task === 'Investigation Report') {
+                    docContent = `
+                        <h5 class="font-bold text-lg mb-2 text-yellow-700">Investigation Report</h5>
+                        <div class="text-sm text-gray-800 mb-2">Case ID: <span class="font-semibold">${record.case_id}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Suspect Name: <span class="font-semibold">${record.suspect_name}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Status: <span class="font-semibold">${record.status}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Arrest Date: <span class="font-semibold">${new Date(record.arrest_date).toLocaleDateString()}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Summary:</div>
+                        <div class="text-sm text-gray-700 border-l-4 border-yellow-400 pl-2 mb-2">${record.notes || 'No summary provided.'}</div>
+                        <div class="mt-2 text-xs text-gray-500">Report generated on ${new Date().toLocaleString()}</div>
+                    `;
+                    pdfText = `Investigation Report\n\nCase ID: ${record.case_id}\nSuspect Name: ${record.suspect_name}\nStatus: ${record.status}\nArrest Date: ${new Date(record.arrest_date).toLocaleDateString()}\nSummary: ${record.notes || 'No summary provided.'}\nGenerated: ${new Date().toLocaleString()}`;
+                } else if (task === 'Status Notification') {
+                    docContent = `
+                        <h5 class="font-bold text-lg mb-2 text-green-700">Status Notification</h5>
+                        <div class="text-sm text-gray-800 mb-2">Case ID: <span class="font-semibold">${record.case_id}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Suspect Name: <span class="font-semibold">${record.suspect_name}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Current Status: <span class="font-semibold">${record.status}</span></div>
+                        <div class="text-sm text-gray-800 mb-2">Notification Link: <span class="font-normal text-blue-600 underline">https://npf-moniya-crms/status/${encodeURIComponent(record.case_id)}</span></div>
+                        <div class="mt-2 text-xs text-gray-500">Notification generated on ${new Date().toLocaleString()}</div>
+                    `;
+                    pdfText = `Status Notification\n\nCase ID: ${record.case_id}\nSuspect Name: ${record.suspect_name}\nCurrent Status: ${record.status}\nNotification Link: https://npf-moniya-crms/status/${encodeURIComponent(record.case_id)}\nGenerated: ${new Date().toLocaleString()}`;
+                } else {
+                    docContent = `<div class="text-gray-700">Unknown automation task.</div>`;
+                    pdfText = 'Unknown automation task.';
+                }
+
+                output = `
+                    <div class="p-4 bg-white rounded-lg border border-green-300 shadow-lg">
+                        <p class="font-semibold text-green-700 mb-2">SUCCESS: ${task} for Case ${caseId}</p>
+                        <div class="mt-2">${docContent}</div>
+                        <button class="mt-4 py-2 px-6 rounded-lg bg-blue-600 text-white font-semibold shadow hover:bg-blue-700 transition duration-150" onclick="window.downloadAutomationPDF('${task}', '${record.case_id}')">Download PDF</button>
+                        <p class="text-xs text-gray-500 mt-2">Simulated completion time: 1.2s</p>
+                    </div>
+                `;
+                // Store PDF text for download
+                window._automationPDFText = { task, caseId: record.case_id, pdfText };
+                type = 'success';
+            } else {
+                output = `
+                    <div class="p-4 bg-white rounded-lg border border-red-300 shadow-lg">
+                        <p class="font-semibold text-red-700">FAILURE: ${task} for Case ${caseId}</p>
+                        <p class="text-sm text-gray-600">Error: Case ID not found in the Moniya Division records. Please check the ID.</p>
+                    </div>
+                `;
+                type = 'error';
+            }
+
+            state.automationOutputHtml = output;
+            showMessage(`${task} simulation ${record ? 'successful' : 'failed'} for case ${caseId}.`, type);
+            render();
+        }, 1500);
+    };
+
+    // PDF download helper for automation
+    window.downloadAutomationPDF = (task, caseId) => {
+        const pdfTextObj = window._automationPDFText;
+        if (!pdfTextObj || pdfTextObj.task !== task || pdfTextObj.caseId !== caseId) {
+            alert('PDF data not found. Please run the automation again.');
+            return;
+        }
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF();
+        const lines = doc.splitTextToSize(pdfTextObj.pdfText, 180);
+        doc.text(lines, 15, 20);
+        doc.save(`${task.replace(/\s+/g, '_')}_${caseId}.pdf`);
+    };
+    // Make simulateAutomation available globally
+    window.simulateAutomation = simulateAutomation;
+    
+    // Global function to handle view change (needed for inline onclick handlers)
+    const handleViewChange = (newView) => {
+        state.view = newView;
+        state.editRecord = null; // Clear edit context when changing views
+        state.searchQuery = (newView === 'records' ? state.searchQuery : ''); // Keep search on records view
+        render();
+    };
+    window.handleViewChange = handleViewChange;
+
+    const handleEditRecord = (recordId) => {
+        // --- FIX: Ensure the ID types match for comparison ---
+        // The ID passed from the HTML onclick is a string. Supabase IDs are often numbers.
+        // We use String() to ensure the comparison works reliably.
+        const record = state.records.find(r => String(r.id) === recordId);
+        
+        if (record) {
+            state.editRecord = record;
+            state.view = 'edit_record';
+            render();
+        } else {
+            // This is the error message you were seeing
+            showMessage("Error: Record not found. Check if the ID field is correctly retrieved from Supabase.", 'error'); 
+        }
+    };
+    window.handleEditRecord = handleEditRecord;
+    // ... (rest of the file remains the same)
+    // ... (other global functions must also be assigned to window object if used in HTML onclick)
+
+
+    // --- UI Rendering Functions ---
+
+    /**
+     * Renders the dynamic message component
+     */
+    const renderMessage = () => {
+        if (!state.message.text) return '';
+
+        const baseClasses = "fixed bottom-4 right-4 p-4 rounded-lg shadow-xl text-white font-semibold z-50 transition-all duration-300";
+        let colorClasses = '';
+
+        switch (state.message.type) {
+            case 'success':
+                colorClasses = 'bg-green-600';
+                break;
+            case 'error':
+                colorClasses = 'bg-red-600';
+                break;
+            case 'info':
+            default:
+                colorClasses = 'bg-blue-600';
+                break;
+        }
+
+        return `
+            <div class="${baseClasses} ${colorClasses}">
+                ${state.message.text}
+            </div>
+        `;
+    };
+
+    /**
+     * Renders a spinner overlay while loading
+     */
+    const renderLoadingOverlay = () => {
+        if (!state.isLoading) return '';
+        return `
+            <div class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[100]">
+                <div class="flex flex-col items-center p-6 bg-white rounded-xl shadow-2xl">
+                    <svg class="animate-spin h-10 w-10 text-police-green" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    <p class="mt-3 text-police-green-text">Processing...</p>
+                </div>
+            </div>
+        `;
+    };
+
+    /**
+     * Renders the Authentication forms (Login, Signup, Forgot)
+     * @param {string} mode - 'login', 'signup', or 'forgot'
+     */
+    const renderAuthScreen = (mode) => {
+        const isLogin = mode === 'login';
+        const isSignup = mode === 'signup';
+        const isForgot = mode === 'forgot';
+
+        const title = isLogin ? 'Officer Login' : (isSignup ? 'Officer Registration' : 'Reset Password');
+        const buttonText = isLogin ? 'Sign In' : (isSignup ? 'Register Account' : 'Send Reset Link');
+
+        return `
+            <div class="flex items-center justify-center min-h-screen p-4 bg-auth-image relative">
+                <!-- Dark Overlay for Readability -->
+                <div class="absolute inset-0 bg-black opacity-70"></div>
+
+                <div class="relative w-full max-w-md bg-white p-8 md:p-10 rounded-xl shadow-2xl transition-all duration-300 transform hover:scale-[1.01] z-10">
+                    <div class="text-center mb-6">
+                        <img src="https://placehold.co/100x100/004d40/ffffff?text=NPF+Crest" alt="NPF Logo" class="mx-auto h-20 w-20 rounded-full border-4 border-police-accent mb-4">
+                        <h1 class="text-3xl font-extrabold police-green-text">${title}</h1>
+                        <p class="text-gray-500">Moniya Division, Ibadan</p>
+                    </div>
+
+                    <form id="authForm" class="space-y-4">
+                        <input type="hidden" name="mode" value="${mode}">
+
+                        <!-- Email Field -->
+                        <div>
+                            <label for="email" class="block text-sm font-medium text-gray-700">Service Email</label>
+                            <input type="email" id="email" name="email" required autocomplete="email"
+                                class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green transition duration-150">
+                        </div>
+
+                        <!-- Password Field (Hidden for Forgot) -->
+                        ${!isForgot ? `
+                        <div>
+                            <label for="password" class="block text-sm font-medium text-gray-700">Password</label>
+                            <input type="password" id="password" name="password" required autocomplete="${isLogin ? 'current-password' : 'new-password'}"
+                                class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green transition duration-150">
+                        </div>
+                        ` : ''}
+
+                        <!-- Auth Button -->
+                        <button type="submit"
+                            class="w-full flex justify-center py-3 px-4 border border-transparent rounded-lg shadow-lg text-lg font-bold text-white police-green hover:bg-green-800 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-police-green transition duration-300 transform hover:scale-[1.02]">
+                            ${buttonText}
+                        </button>
+                    </form>
+
+                    <!-- Navigation Links -->
+                    <div class="mt-6 text-center text-sm space-y-2">
+                        ${isLogin ? `
+                            <a href="#" class="font-medium text-blue-600 hover:text-blue-800" onclick="window.handleViewChange('forgot'); return false;">Forgot Password?</a>
+                            <div class="text-gray-600">
+                                Need an account? <a href="#" class="font-medium text-police-green-text hover:underline" onclick="window.handleViewChange('signup'); return false;">Register Here</a>
+                            </div>
+                        ` : ''}
+                        ${isSignup || isForgot ? `
+                            <div class="text-gray-600">
+                                Already have an account? <a href="#" class="font-medium text-police-green-text hover:underline" onclick="window.handleViewChange('login'); return false;">Sign In</a>
+                            </div>
+                        ` : ''}
+                    </div>
+                </div>
+            </div>
+        `;
+    };
+
+    /**
+     * Renders the main application structure (Dashboard/Records view)
+     */
+    const renderAppShell = (content) => {
+        const userId = currentUser ? currentUser.uid : 'N/A';
+        const userEmail = currentUser ? (currentUser.email || 'Anonymous User') : 'N/A';
+
+        const activeClass = "bg-police-accent text-gray-900 shadow-md font-bold";
+        const inactiveClass = "text-white hover:bg-green-800 transition duration-150";
+
+        return `
+            <div class="flex flex-col md:flex-row flex-grow">
+                <!-- Sidebar -->
+                <nav class="police-green text-white w-full md:w-64 p-4 flex flex-col shadow-xl flex-shrink-0">
+                    <div class="text-2xl font-bold mb-8 flex items-center">
+                        <img src="https://placehold.co/40x40/ffffff/004d40?text=NPF" class="h-10 w-10 mr-2 rounded-full border-2 border-police-accent" alt="Logo">
+                        <span class="hidden md:block">Moniya CRMS</span>
+                        <span class="md:hidden">CRMS</span>
+                    </div>
+
+                    <!-- User Info (Crucial for multi-user apps) -->
+                    <div class="mb-6 p-3 bg-green-800 rounded-lg text-sm truncate">
+                        <p class="font-semibold">User: ${userEmail}</p>
+                        
+                    </div>
+
+                    <!-- Navigation Links -->
+                    <ul class="space-y-2 flex-grow">
+                        <li>
+                            <button onclick="window.handleViewChange('dashboard')"
+                                class="w-full text-left py-2 px-4 rounded-lg ${state.view === 'dashboard' ? activeClass : inactiveClass}">
+                                Dashboard
+                            </button>
+                        </li>
+                        <li>
+                            <button onclick="window.handleViewChange('records')"
+                                class="w-full text-left py-2 px-4 rounded-lg ${state.view === 'records' || state.view === 'add_record' || state.view === 'edit_record' ? activeClass : inactiveClass}">
+                                Criminal Records
+                            </button>
+                        </li>
+                        <!-- Case File Automation Link -->
+                        <li>
+                            <button onclick="window.handleViewChange('automation')"
+                                class="w-full text-left py-2 px-4 rounded-lg ${state.view === 'automation' ? activeClass : inactiveClass}">
+                                Case File Automation
+                            </button>
+                        </li>
+                        <!-- About Tab -->
+                        <li>
+                            <button onclick="window.handleViewChange('about')"
+                                class="w-full text-left py-2 px-4 rounded-lg ${state.view === 'about' ? activeClass : inactiveClass}">
+                                About
+                            </button>
+                        </li>
+                    </ul>
+
+                    <!-- Sign Out Button -->
+                    <div class="mt-8 pt-4 border-t border-green-700">
+                        <button onclick="window.handleSignout()"
+                            class="w-full py-2 px-4 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 transition duration-150">
+                            Sign Out
+                        </button>
+                    </div>
+                </nav>
+
+                <!-- Main Content Area -->
+                <main class="flex-grow p-4 md:p-8 overflow-y-auto custom-scrollbar">
+                    ${content}
+                </main>
+            </div>
+        `;
+    };
+
+    /**
+     * Renders the Dashboard View
+     */
+    const renderDashboard = () => {
+        const totalRecords = state.records.length;
+        const pending = state.records.filter(r => r.status === 'Pending Investigation').length;
+        const concluded = state.records.filter(r => r.status === 'Concluded').length;
+        const inCourt = state.records.filter(r => r.status === 'In Court').length;
+
+        const StatCard = (title, value, color) => `
+            <div class="bg-white p-6 rounded-xl shadow-lg border-t-4 ${color} transition-transform duration-300 hover:scale-[1.02]">
+                <p class="text-sm font-medium text-gray-500">${title}</p>
+                <p class="text-4xl font-bold mt-1 text-gray-900">${value}</p>
+            </div>
+        `;
+
+        return `
+            <h2 class="text-3xl font-bold police-green-text mb-6 border-b pb-2">Division Dashboard</h2>
+            <p class="text-gray-600 mb-8">Welcome to the Moniya Division Criminal Records Management System. Monitor key statistics below.</p>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-12">
+                ${StatCard('Total Records', totalRecords, 'border-police-green')}
+                ${StatCard('Pending Cases', pending, 'border-yellow-600')}
+                ${StatCard('In Court', inCourt, 'border-blue-600')}
+                ${StatCard('Concluded Cases', concluded, 'border-green-600')}
+            </div>
+
+            <h3 class="text-2xl font-semibold police-green-text mb-4">Recent Activity</h3>
+            <div class="bg-white rounded-xl shadow-lg p-6">
+                ${state.records.slice(0, 5).map(r => `
+                    <div class="flex justify-between items-center py-2 border-b last:border-b-0">
+                        <div class="text-gray-800 font-medium truncate">${r.suspect_name} - ${r.offense}</div>
+                        <div class="text-sm text-gray-500">${r.case_id}</div>
+                    </div>
+                `).join('')}
+                ${totalRecords === 0 ? '<p class="text-gray-500 text-center py-4">No records found. Add a new record to get started.</p>' : ''}
+                <div class="mt-4 text-right">
+                    <button onclick="window.handleViewChange('records')" class="text-sm text-police-green-text hover:underline">View All Records &rarr;</button>
+                </div>
+            </div>
+        `;
+    };
+
+    /**
+     * Renders the main Records List View
+     */
+    const renderRecordsList = () => {
+        const filteredRecords = state.records.filter(r =>
+            r.suspect_name.toLowerCase().includes(state.searchQuery.toLowerCase()) ||
+            r.case_id.toLowerCase().includes(state.searchQuery.toLowerCase()) ||
+            r.offense.toLowerCase().includes(state.searchQuery.toLowerCase())
+        );
+
+        return `
+            <h2 class="text-3xl font-bold police-green-text mb-6 border-b pb-2">Criminal Records Management</h2>
+
+            <div class="flex flex-col md:flex-row justify-between items-center mb-6 space-y-4 md:space-y-0">
+                <!-- Search Bar -->
+                <div class="w-full md:w-1/3">
+                    <input type="text" id="searchQuery" placeholder="Search by Suspect Name, Case ID, or Offense" value="${state.searchQuery}"
+                        class="w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green transition duration-150">
+                </div>
+                <!-- Add Button -->
+                <button onclick="window.handleViewChange('add_record')"
+                    class="w-full md:w-auto py-2 px-6 rounded-lg shadow-md font-semibold text-white bg-blue-600 hover:bg-blue-700 transition duration-150 transform hover:scale-[1.05]">
+                    + Add New Record
+                </button>
+            </div>
+
+            <div class="bg-white rounded-xl shadow-2xl overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="police-green text-white">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">Case ID</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">Suspect Name</th>
+                                   <th class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">Gender</th>
+                                   <th class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">Age</th>
+                                   <th class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">Address</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">Offense</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">Arrest Date</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">Status</th>
+                                <th class="px-6 py-3 text-center text-xs font-medium uppercase tracking-wider">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+                            ${filteredRecords.map(r => `
+                                <tr class="hover:bg-gray-50 transition duration-150">
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-police-green-text">${r.case_id}</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">${r.suspect_name}</td>
+                                       <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">${r.gender || ''}</td>
+                                       <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">${r.age || ''}</td>
+                                       <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">${r.address || ''}</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">${r.offense}</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">${new Date(r.arrest_date).toLocaleDateString()}</td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm">
+                                        <span class="px-2 inline-flex text-xs leading-5 font-semibold rounded-full
+                                            ${r.status === 'Concluded' ? 'bg-green-100 text-green-800' :
+                                              r.status === 'In Court' ? 'bg-blue-100 text-blue-800' :
+                                              'bg-yellow-100 text-yellow-800'}">
+                                            ${r.status}
+                                        </span>
+                                    </td>
+                                    <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-center space-x-2">
+                                        <button onclick="window.handleEditRecord('${r.id}')"
+                                            class="text-indigo-600 hover:text-indigo-900 transition duration-150" title="Edit">
+                                            <svg class="w-5 h-5 inline" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-7 1l4-4m-4 4l4-4m-4 4L19 7m-7 1l4-4m-4 4l4-4"></path></svg>
+                                        </button>
+                                        <button onclick="window.deleteRecord('${r.id}')"
+                                            class="text-red-600 hover:text-red-900 transition duration-150" title="Delete">
+                                            <svg class="w-5 h-5 inline" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                                        </button>
+                                    </td>
+                                </tr>
+                            `).join('')}
+
+                            ${filteredRecords.length === 0 ? `
+                                <tr>
+                                        <td colspan="9" class="px-6 py-12 text-center text-gray-500 text-lg">
+                                        No criminal records found. ${state.searchQuery ? 'Clear search or' : ''} Add a new record.
+                                    </td>
+                                </tr>
+                            ` : ''}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        `;
+    };
+
+    /**
+     * Renders the Add/Edit Record Form View
+     */
+    const renderRecordForm = () => {
+        const isEditing = state.view === 'edit_record';
+        const record = state.editRecord || {};
+
+        const title = isEditing ? `Edit Record: ${record.case_id}` : 'Add New Criminal Record';
+        const buttonText = isEditing ? 'Update Record' : 'Create Record';
+        const today = new Date().toISOString().split('T')[0];
+
+        return `
+            <h2 class="text-3xl font-bold police-green-text mb-6 border-b pb-2">${title}</h2>
+            <div class="bg-white p-6 md:p-8 rounded-xl shadow-2xl">
+                <form id="recordForm" class="grid grid-cols-1 md:grid-cols-2 gap-6">
+
+                    <!-- Suspect Name -->
+                    <div>
+                        <label for="suspect_name" class="block text-sm font-medium text-gray-700">Suspect Name (Full)</label>
+                        <input type="text" id="suspect_name" name="suspect_name" required value="${record.suspect_name || ''}"
+                            class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green">
+                    </div>
+
+                    <!-- Offense -->
+                    <div>
+                        <label for="offense" class="block text-sm font-medium text-gray-700">Offense Type</label>
+                        <input type="text" id="offense" name="offense" required value="${record.offense || ''}"
+                            class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green">
+                    </div>
+
+                    <!-- Arresting Officer -->
+                    <div>
+                        <label for="arresting_officer" class="block text-sm font-medium text-gray-700">Arresting Officer (Name/ID)</label>
+                        <input type="text" id="arresting_officer" name="arresting_officer" required value="${record.arresting_officer || ''}"
+                            class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green">
+                    </div>
+
+                    <!-- Arrest Date -->
+                    <div>
+                        <label for="arrest_date" class="block text-sm font-medium text-gray-700">Arrest Date</label>
+                        <input type="date" id="arrest_date" name="arrest_date" required max="${today}" value="${record.arrest_date || today}"
+                            class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green">
+                    </div>
+
+                    <!-- Location of Arrest -->
+                    <div>
+                        <label for="location" class="block text-sm font-medium text-gray-700">Location of Arrest (Moniya Division Area)</label>
+                        <input type="text" id="location" name="location" required value="${record.location || ''}"
+                            class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green">
+                    </div>
+
+                    <!-- Status (Only Editable) -->
+                    ${isEditing ? `
+                    <div>
+                        <label for="status" class="block text-sm font-medium text-gray-700">Case Status</label>
+                        <select id="status" name="status"
+                            class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green">
+                            <option value="Pending Investigation" ${record.status === 'Pending Investigation' ? 'selected' : ''}>Pending Investigation</option>
+                            <option value="In Court" ${record.status === 'In Court' ? 'selected' : ''}>In Court</option>
+                            <option value="Concluded" ${record.status === 'Concluded' ? 'selected' : ''}>Concluded (Solved/Acquitted)</option>
+                            <option value="Archived" ${record.status === 'Archived' ? 'selected' : ''}>Archived</option>
+                        </select>
+                    </div>
+                    ` : ''}
+
+                    <!-- Notes/Details -->
+                    <div class="md:col-span-2">
+                        <label for="notes" class="block text-sm font-medium text-gray-700">Detailed Notes / Summary of Case</label>
+                        <textarea id="notes" name="notes" rows="4"
+                            class="mt-1 block w-full px-4 py-2 border border-gray-300 rounded-lg shadow-sm focus:ring-police-green focus:border-police-green">${record.notes || ''}</textarea>
+                    </div>
+
+                    <!-- Actions -->
+                    <div class="md:col-span-2 flex justify-end space-x-4 pt-4">
+                        <button type="button" onclick="window.handleViewChange('records')"
+                            class="py-2 px-6 border border-gray-300 rounded-lg shadow-sm text-gray-700 hover:bg-gray-100 transition duration-150">
+                            Cancel
+                        </button>
+                        <button type="submit"
+                            class="py-2 px-8 rounded-lg shadow-lg font-semibold text-white police-green hover:bg-green-800 transition duration-150 transform hover:scale-[1.02]">
+                            ${buttonText}
+                        </button>
+                    </div>
+                </form>
+            </div>
+        `;
+    };
+
+    /**
+     * Renders the Case File Automation View
+     */
+    const renderAutomationScreen = () => {
+        // Find a recent Case ID for easy testing
+        const defaultCaseId = state.records.length > 0 ? state.records[0].case_id : 'NPF/MON/240101-123';
+
+        return `
+            <h2 class="text-3xl font-bold police-green-text mb-6 border-b pb-2">Case File Automation Center</h2>
+            <p class="text-gray-600 mb-8">This module streamlines administrative tasks by automatically generating official documents (e.g., charge sheets, investigation reports) from the data stored in the criminal records system.</p>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
+                <!-- Automation Card 1: Charge Sheet -->
+                <div class="bg-white p-6 rounded-xl shadow-xl border-t-4 border-blue-500">
+                    <h3 class="text-xl font-semibold mb-3 text-blue-800">Generate Charge Sheet</h3>
+                    <p class="text-gray-700 text-sm mb-4">Automatically drafts a structured charge sheet using suspect, offense, and arresting officer details.</p>
+                    <label for="caseIdAuto1" class="block text-xs font-medium text-gray-500 mb-1">Enter Case ID:</label>
+                    <input type="text" id="caseIdAuto1" value="${defaultCaseId}"
+                        class="w-full px-3 py-1.5 border border-gray-300 rounded-lg text-sm mb-4">
+                    <button onclick="window.simulateAutomation('Charge Sheet', document.getElementById('caseIdAuto1').value)"
+                        class="w-full py-2 px-4 rounded-lg shadow-md font-semibold text-white bg-blue-600 hover:bg-blue-700 transition duration-150">
+                        Run Automation
+                    </button>
+                </div>
+
+                <!-- Automation Card 2: Investigation Report -->
+                <div class="bg-white p-6 rounded-xl shadow-xl border-t-4 border-yellow-500">
+                    <h3 class="text-xl font-semibold mb-3 text-yellow-800">Draft Investigation Report</h3>
+                    <p class="text-gray-700 text-sm mb-4">Compiles case notes, status updates, and key dates into a preliminary report structure for review.</p>
+                    <label for="caseIdAuto2" class="block text-xs font-medium text-gray-500 mb-1">Enter Case ID:</label>
+                    <input type="text" id="caseIdAuto2" value="${defaultCaseId}"
+                        class="w-full px-3 py-1.5 border border-gray-300 rounded-lg text-sm mb-4">
+                    <button onclick="window.simulateAutomation('Investigation Report', document.getElementById('caseIdAuto2').value)"
+                        class="w-full py-2 px-4 rounded-lg shadow-md font-semibold text-white bg-yellow-600 hover:bg-yellow-700 transition duration-150">
+                        Run Automation
+                    </button>
+                </div>
+
+                <!-- Automation Card 3: Status Update Notification -->
+                <div class="bg-white p-6 rounded-xl shadow-xl border-t-4 border-green-500">
+                    <h3 class="text-xl font-semibold mb-3 text-green-800">External Status Notification</h3>
+                    <p class="text-gray-700 text-sm mb-4">Generates a secure notification link for legal or supervisory bodies with the current case status.</p>
+                    <label for="caseIdAuto3" class="block text-xs font-medium text-gray-500 mb-1">Enter Case ID:</label>
+                    <input type="text" id="caseIdAuto3" value="${defaultCaseId}"
+                        class="w-full px-3 py-1.5 border border-gray-300 rounded-lg text-sm mb-4">
+                    <button onclick="window.simulateAutomation('Status Notification', document.getElementById('caseIdAuto3').value)"
+                        class="w-full py-2 px-4 rounded-lg shadow-md font-semibold text-white bg-green-600 hover:bg-green-700 transition duration-150">
+                        Run Automation
+                    </button>
+                </div>
+            </div>
+
+            <div class="mt-10 p-6 bg-gray-100 rounded-xl shadow-inner">
+                <h4 class="text-xl font-bold mb-2 text-police-green-text">Automation Workflow Status</h4>
+                <p class="text-gray-700">Automation workflows significantly reduce manual paperwork, improve compliance, and speed up judicial processes.</p>
+                <div id="automation-output" class="mt-4 p-4 bg-white rounded-lg border border-gray-200 min-h-[50px] text-gray-500">
+                    ${state.automationOutputHtml || `Ready to run a task. Try using a valid Case ID from the records list or the placeholder: ${defaultCaseId}.`}
+                </div>
+            </div>
+        `;
+    };
+
+    // --- Main Render Function ---
+
+    const render = () => {
+        const appDiv = document.getElementById('app');
+        let contentHtml = '';
+
+        if (!isAuthReady || state.isLoading) {
+            contentHtml = '<div class="flex items-center justify-center min-h-screen text-xl text-gray-600">Initializing System...</div>';
+        } else if (!currentUser) {
+            // Unauthenticated views
+            switch (state.view) {
+                case 'signup':
+                    contentHtml = renderAuthScreen('signup');
+                    break;
+                case 'forgot':
+                    contentHtml = renderAuthScreen('forgot');
+                    break;
+                case 'login':
+                default:
+                    contentHtml = renderAuthScreen('login');
+                    break;
+            }
+        } else {
+            // Authenticated views
+            let mainContent = '';
+    /**
+     * Renders the About View
+     */
+    const renderAboutScreen = () => {
+        return `
+            <h2 class="text-3xl font-bold police-green-text mb-6 border-b pb-2">About Moniya Division CRMS</h2>
+            <div class="bg-white p-8 rounded-xl shadow-2xl">
+                <p class="text-lg text-gray-700 mb-4">
+                    <span class="font-bold police-green-text">NPF Moniya Division - Criminal Records Management System (CRMS)</span> is a modern, secure, and efficient platform designed to streamline the management of criminal records, automate case file documentation, and enhance operational transparency for law enforcement officers in the Moniya Division, Ibadan.
+                </p>
+                <ul class="list-disc pl-6 text-gray-700 mb-4">
+                    <li>Real-time record management powered by Supabase</li>
+                    <li>Automated document generation (charge sheets, investigation reports, notifications)</li>
+                    <li>Secure officer authentication and access control</li>
+                    <li>Modern, responsive UI with Tailwind CSS</li>
+                    <li>PDF export for official documentation</li>
+                </ul>
+                <p class="text-gray-600 mb-2">Version: <span class="font-semibold">1.0.0</span></p>
+                <p class="text-gray-600 mb-2">Developed by: <span class="font-semibold">Moniya Division IT Team</span></p>
+                <p class="text-gray-600">For support or feedback, contact: <a href="mailto:support@npf-moniya-crms.ng" class="text-blue-600 underline">support@npf-moniya-crms.ng</a></p>
+            </div>
+        `;
+    };
+
+            switch (state.view) {
+                case 'dashboard':
+                    mainContent = renderDashboard();
+                    break;
+                case 'records':
+                    mainContent = renderRecordsList();
+                    break;
+                case 'add_record':
+                case 'edit_record':
+                    mainContent = renderRecordForm();
+                    break;
+                case 'automation':
+                    mainContent = renderAutomationScreen();
+                    break;
+                case 'about':
+                    mainContent = renderAboutScreen();
+                    break;
+                default:
+                    mainContent = renderDashboard();
+                    break;
+            }
+            contentHtml = renderAppShell(mainContent);
+        }
+
+        appDiv.innerHTML = contentHtml + renderMessage() + renderLoadingOverlay();
+        attachEventListeners();
+    };
+
+    // --- Event Listeners and Handlers ---
+
+    const attachEventListeners = () => {
+        // Detach previous listeners to prevent duplicates
+        document.getElementById('authForm')?.removeEventListener('submit', handleAuthSubmit);
+        document.getElementById('recordForm')?.removeEventListener('submit', handleRecordSubmit);
+        document.getElementById('searchQuery')?.removeEventListener('input', handleSearchInput);
+
+        // Attach listeners based on current view
+        if (document.getElementById('authForm')) {
+            document.getElementById('authForm').addEventListener('submit', handleAuthSubmit);
+        }
+        if (document.getElementById('recordForm')) {
+            document.getElementById('recordForm').addEventListener('submit', handleRecordSubmit);
+        }
+        if (document.getElementById('searchQuery')) {
+            document.getElementById('searchQuery').addEventListener('input', handleSearchInput);
+        }
+    };
+
+
+    const handleSearchInput = (e) => {
+        state.searchQuery = e.target.value;
+        render(); // Re-render the records list to apply the filter
+    };
+
+    const handleAuthSubmit = (e) => {
+        e.preventDefault();
+        const form = e.target;
+        const mode = form.elements['mode'].value;
+        const email = form.elements['email'].value;
+        const password = form.elements['password']?.value;
+
+        if (mode === 'login') {
+            handleLogin(email, password);
+        } else if (mode === 'signup') {
+            handleSignup(email, password);
+        } else if (mode === 'forgot') {
+            handlePasswordReset(email);
+        }
+    };
+
+    const handleRecordSubmit = (e) => {
+        e.preventDefault();
+        const form = e.target;
+        const recordData = {
+            id: state.editRecord ? state.editRecord.id : null,
+            suspect_name: form.elements['suspect_name'].value,
+            offense: form.elements['offense'].value,
+            arresting_officer: form.elements['arresting_officer'].value,
+            arrest_date: form.elements['arrest_date'].value,
+            location: form.elements['location'].value,
+            notes: form.elements['notes'].value,
+            // Status is only updated on edit, defaults to 'Pending Investigation' on add
+            status: form.elements['status']?.value || 'Pending Investigation',
+        };
+
+        saveRecord(recordData);
+    };
+
+    // --- Initial Load ---
+    document.addEventListener('DOMContentLoaded', initializeSupabase);
+
+</script>
+</body>
+</html>
