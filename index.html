@@ -8,263 +8,363 @@
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <style>
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
+        
+        :root {
+            --npf-green: #004d40;
+            --npf-green-dark: #00332a;
+            --npf-gold: #ffc107;
+            --npf-accent: #10b981;
+        }
+
         body {
-            font-family: 'Inter', sans-serif;
-            background-color: #f8f9fa;
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: #f1f5f9;
         }
-        .police-green { background-color: #004d40; }
-        .police-green-text { color: #004d40; }
-        .police-accent { background-color: #ffc107; }
-        .custom-scrollbar::-webkit-scrollbar { width: 8px; }
-        .custom-scrollbar::-webkit-scrollbar-track { background: #f1f1f1; }
-        .custom-scrollbar::-webkit-scrollbar-thumb { background: #004d40; border-radius: 4px; }
-        .bg-auth-image {
-            background-image: url('https://pcrcrivers.ng/images/83a59896-b7f1-4d71-96d9-c8b024fdbdeb.jpg');
-            background-size: cover;
-            background-position: center;
+
+        .police-gradient {
+            background: linear-gradient(135deg, var(--npf-green) 0%, var(--npf-green-dark) 100%);
         }
+
+        .card-shadow {
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+        }
+
+        .input-focus:focus {
+            outline: none;
+            border-color: var(--npf-green);
+            box-shadow: 0 0 0 3px rgba(0, 77, 64, 0.1);
+        }
+
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
     </style>
 </head>
-<body>
+<body class="antialiased text-slate-800">
+
 <div id="app" class="min-h-screen flex flex-col"></div>
 
 <script>
-    // --- Supabase Configuration ---
+    // --- Configuration ---
     const SUPABASE_URL = 'https://ogduazscvdownxkczvsz.supabase.co';
     const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9nZHVhenNjdmRvd254a2N6dnN6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjQ3NDYxMjAsImV4cCI6MjA4MDMyMjEyMH0.fFR1q7VbL39U5faCgjsPohnjEHkqo1FkXpPgQjKF0ZU';
     const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
     const recordsTable = 'records';
 
-    let currentUser = null;
     let state = {
-        view: 'login',
+        view: 'login', // login, dashboard, records, add_record, edit_record
         records: [],
         editRecord: null,
-        message: { text: '', type: 'info' },
         isLoading: false,
-        searchQuery: '',
-        automationOutputHtml: '',
+        message: { text: '', type: '' }
     };
 
-    // --- Core Logic ---
+    // --- State Management ---
+    const setState = (newState) => {
+        state = { ...state, ...newState };
+        render();
+    };
+
     const showMessage = (text, type = 'info') => {
         state.message = { text, type };
         render();
-        setTimeout(() => { state.message = { text: '', type: 'info' }; render(); }, 5000);
+        setTimeout(() => { state.message = { text: '', type: '' }; render(); }, 4000);
     };
 
-    const initializeApp = async () => {
-        supabaseClient.auth.onAuthStateChange((event, session) => {
-            currentUser = session?.user || null;
-            if (currentUser) {
-                if (['login', 'signup', 'forgot'].includes(state.view)) state.view = 'dashboard';
-                fetchRecords();
-            } else {
-                state.view = 'login';
-            }
-            render();
-        });
-    };
-
+    // --- Data Actions ---
     const fetchRecords = async () => {
-        const { data, error } = await supabaseClient.from(recordsTable).select('*');
+        state.isLoading = true; render();
+        const { data, error } = await supabaseClient.from(recordsTable).select('*').order('created_at', { ascending: false });
         if (error) showMessage(error.message, 'error');
-        else state.records = (data || []).sort((a, b) => new Date(b.arrest_date) - new Date(a.arrest_date));
-        render();
+        else setState({ records: data || [], isLoading: false });
     };
 
-    const handleFormSubmit = async (e) => {
+    const saveRecord = async (e) => {
         e.preventDefault();
         const formData = new FormData(e.target);
-        const recordData = Object.fromEntries(formData.entries());
-        if (state.editRecord) recordData.id = state.editRecord.id;
-        await saveRecord(recordData);
-    };
-
-    const saveRecord = async (recordData) => {
+        const data = Object.fromEntries(formData.entries());
+        
         state.isLoading = true; render();
+
+        // FIX: Map suspect_name to fullname to satisfy database constraint
+        const payload = {
+            fullname: data.suspect_name, 
+            suspect_name: data.suspect_name,
+            gender: data.gender,
+            age: parseInt(data.age),
+            address: data.address,
+            offense: data.offense,
+            arrest_date: data.arrest_date,
+            arresting_officer: data.arresting_officer,
+            updated_at: new Date().toISOString()
+        };
+
         try {
-            if (recordData.id) {
-                const { error } = await supabaseClient.from(recordsTable).update({
-                    ...recordData,
-                    updated_at: new Date().toISOString()
-                }).eq('id', recordData.id);
-                if (error) throw error;
-                showMessage("Record updated successfully", "success");
+            let error;
+            if (state.editRecord) {
+                const res = await supabaseClient.from(recordsTable).update(payload).eq('id', state.editRecord.id);
+                error = res.error;
             } else {
-                const newRecord = {
-                    ...recordData,
-                    case_id: `NPF/MON/${Date.now().toString().slice(-6)}`,
-                    status: 'Pending Investigation',
-                    created_at: new Date().toISOString()
-                };
-                const { error } = await supabaseClient.from(recordsTable).insert([newRecord]);
-                if (error) throw error;
-                showMessage("New criminal record registered", "success");
+                payload.case_id = `NPF/MON/${Math.floor(1000 + Math.random() * 9000)}`;
+                payload.status = 'Under Investigation';
+                payload.created_at = new Date().toISOString();
+                const res = await supabaseClient.from(recordsTable).insert([payload]);
+                error = res.error;
             }
-            state.view = 'records';
+
+            if (error) throw error;
+            showMessage("Record successfully synchronized", "success");
+            setState({ view: 'records', editRecord: null });
             fetchRecords();
-        } catch (err) { showMessage(err.message, 'error'); }
-        finally { state.isLoading = false; render(); }
+        } catch (err) {
+            showMessage(err.message, "error");
+            setState({ isLoading: false });
+        }
     };
 
-    // --- UI Components ---
-    const renderRecordForm = (record = null) => {
-        const isEdit = !!record;
-        return `
-            <div class="max-w-4xl mx-auto bg-white p-8 rounded-xl shadow-lg border-t-4 border-police-green">
-                <h2 class="text-2xl font-bold police-green-text mb-6">${isEdit ? 'Edit Case: ' + record.case_id : 'New Criminal Registration'}</h2>
-                <form onsubmit="handleFormSubmit(event)" class="space-y-6">
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+    const deleteRecord = async (id) => {
+        if (!confirm("Are you sure you want to delete this criminal record?")) return;
+        const { error } = await supabaseClient.from(recordsTable).delete().eq('id', id);
+        if (error) showMessage(error.message, 'error');
+        else { showMessage("Record expunged", "success"); fetchRecords(); }
+    };
+
+    // --- UI Templates ---
+    const Layout = (content) => `
+        <div class="flex h-screen overflow-hidden">
+            <aside class="w-72 police-gradient text-white flex flex-col hidden lg:flex">
+                <div class="p-8">
+                    <div class="flex items-center space-x-3 mb-10">
+                        <div class="w-10 h-10 bg-white rounded-full flex items-center justify-center font-bold text-teal-900 shadow-lg">NPF</div>
                         <div>
-                            <label class="block text-sm font-semibold text-gray-700">Full Name of Suspect</label>
-                            <input type="text" name="suspect_name" value="${record?.suspect_name || ''}" required class="mt-1 block w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-police-green">
+                            <h1 class="font-extrabold text-lg tracking-tight">MONIYA DIV.</h1>
+                            <p class="text-[10px] text-teal-300 font-bold uppercase tracking-widest">Criminal Registry</p>
                         </div>
-                        <div class="grid grid-cols-2 gap-4">
+                    </div>
+                    <nav class="space-y-1">
+                        <button onclick="setState({view:'dashboard'})" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition ${state.view==='dashboard'?'bg-white/10 text-white':'text-teal-100 hover:bg-white/5'}">
+                            <span>Dashboard</span>
+                        </button>
+                        <button onclick="setState({view:'records'})" class="w-full flex items-center space-x-3 px-4 py-3 rounded-xl transition ${state.view==='records' || state.view==='add_record' ?'bg-white/10 text-white':'text-teal-100 hover:bg-white/5'}">
+                            <span>Criminal Records</span>
+                        </button>
+                    </nav>
+                </div>
+                <div class="mt-auto p-8 border-t border-white/10">
+                    <button onclick="location.reload()" class="text-sm font-semibold text-teal-300 hover:text-white">Sign Out Officer</button>
+                </div>
+            </aside>
+
+            <main class="flex-1 flex flex-col h-full overflow-y-auto custom-scrollbar">
+                <header class="bg-white border-b border-slate-200 px-8 py-4 flex items-center justify-between sticky top-0 z-10">
+                    <h2 class="text-xl font-bold text-slate-800 capitalize">${state.view.replace('_', ' ')}</h2>
+                    <div class="flex items-center space-x-4">
+                        <div class="text-right">
+                            <p class="text-sm font-bold">Officer-in-Charge</p>
+                            <p class="text-xs text-slate-500">Moniya Division HQ</p>
+                        </div>
+                        <div class="w-10 h-10 bg-slate-200 rounded-full border-2 border-slate-100"></div>
+                    </div>
+                </header>
+                <div class="p-8">${content}</div>
+            </main>
+        </div>
+    `;
+
+    const Dashboard = () => `
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+            <div class="bg-white p-6 rounded-2xl card-shadow border-b-4 border-teal-600">
+                <p class="text-slate-500 font-semibold text-sm mb-1">Total Suspects</p>
+                <h3 class="text-4xl font-black text-slate-800">${state.records.length}</h3>
+            </div>
+            <div class="bg-white p-6 rounded-2xl card-shadow border-b-4 border-amber-500">
+                <p class="text-slate-500 font-semibold text-sm mb-1">Active Investigations</p>
+                <h3 class="text-4xl font-black text-slate-800">${state.records.filter(r => r.status !== 'Closed').length}</h3>
+            </div>
+        </div>
+        <div class="bg-white rounded-2xl card-shadow overflow-hidden">
+            <div class="p-6 border-b border-slate-100 flex justify-between items-center">
+                <h3 class="font-bold text-slate-800 text-lg">Recent Arrests</h3>
+                <button onclick="setState({view:'records'})" class="text-teal-600 font-bold text-sm">View All</button>
+            </div>
+            ${renderRecordsTable(state.records.slice(0, 5))}
+        </div>
+    `;
+
+    const RecordForm = () => {
+        const r = state.editRecord || {};
+        return `
+            <div class="max-w-3xl mx-auto">
+                <form onsubmit="saveRecord(event)" class="bg-white rounded-2xl card-shadow overflow-hidden">
+                    <div class="p-8 border-b border-slate-100 bg-slate-50/50">
+                        <h3 class="text-xl font-bold">${state.editRecord ? 'Update' : 'New'} Case File</h3>
+                        <p class="text-sm text-slate-500">Ensure all biometric and personal data is accurate</p>
+                    </div>
+                    <div class="p-8 space-y-6">
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div class="md:col-span-2">
+                                <label class="block text-xs font-bold uppercase text-slate-500 mb-2">Full Name of Suspect</label>
+                                <input name="suspect_name" value="${r.fullname || ''}" required class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl input-focus">
+                            </div>
                             <div>
-                                <label class="block text-sm font-semibold text-gray-700">Gender</label>
-                                <select name="gender" required class="mt-1 block w-full px-4 py-2 border rounded-lg">
-                                    <option value="Male" ${record?.gender === 'Male' ? 'selected' : ''}>Male</option>
-                                    <option value="Female" ${record?.gender === 'Female' ? 'selected' : ''}>Female</option>
-                                    <option value="Other" ${record?.gender === 'Other' ? 'selected' : ''}>Other</option>
+                                <label class="block text-xs font-bold uppercase text-slate-500 mb-2">Gender</label>
+                                <select name="gender" class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl input-focus">
+                                    <option value="Male" ${r.gender==='Male'?'selected':''}>Male</option>
+                                    <option value="Female" ${r.gender==='Female'?'selected':''}>Female</option>
+                                    <option value="Other" ${r.gender==='Other'?'selected':''}>Other</option>
                                 </select>
                             </div>
                             <div>
-                                <label class="block text-sm font-semibold text-gray-700">Age</label>
-                                <input type="number" name="age" value="${record?.age || ''}" required class="mt-1 block w-full px-4 py-2 border rounded-lg">
+                                <label class="block text-xs font-bold uppercase text-slate-500 mb-2">Age</label>
+                                <input type="number" name="age" value="${r.age || ''}" required class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl input-focus">
                             </div>
                         </div>
                         <div>
-                            <label class="block text-sm font-semibold text-gray-700">Offense Type</label>
-                            <input type="text" name="offense" value="${record?.offense || ''}" required class="mt-1 block w-full px-4 py-2 border rounded-lg">
+                            <label class="block text-xs font-bold uppercase text-slate-500 mb-2">Residential Address</label>
+                            <textarea name="address" required rows="2" class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl input-focus">${r.address || ''}</textarea>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div>
+                                <label class="block text-xs font-bold uppercase text-slate-500 mb-2">Primary Offense</label>
+                                <input name="offense" value="${r.offense || ''}" required class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl input-focus">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold uppercase text-slate-500 mb-2">Arrest Date</label>
+                                <input type="date" name="arrest_date" value="${r.arrest_date || ''}" required class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl input-focus">
+                            </div>
                         </div>
                         <div>
-                            <label class="block text-sm font-semibold text-gray-700">Arrest Date</label>
-                            <input type="date" name="arrest_date" value="${record?.arrest_date || ''}" required class="mt-1 block w-full px-4 py-2 border rounded-lg">
+                            <label class="block text-xs font-bold uppercase text-slate-500 mb-2">Arresting Officer</label>
+                            <input name="arresting_officer" value="${r.arresting_officer || ''}" placeholder="Rank & Last Name" required class="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl input-focus">
                         </div>
                     </div>
-                    <div>
-                        <label class="block text-sm font-semibold text-gray-700">Residential Address</label>
-                        <textarea name="address" required rows="2" class="mt-1 block w-full px-4 py-2 border rounded-lg">${record?.address || ''}</textarea>
-                    </div>
-                    <div>
-                        <label class="block text-sm font-semibold text-gray-700">Arresting Officer Name/Rank</label>
-                        <input type="text" name="arresting_officer" value="${record?.arresting_officer || ''}" required class="mt-1 block w-full px-4 py-2 border rounded-lg">
-                    </div>
-                    <div class="flex justify-end space-x-4">
-                        <button type="button" onclick="state.view='records'; render();" class="px-6 py-2 bg-gray-200 rounded-lg font-bold">Cancel</button>
-                        <button type="submit" class="px-6 py-2 police-green text-white rounded-lg font-bold hover:opacity-90 transition">Save Record</button>
+                    <div class="p-8 bg-slate-50 border-t border-slate-100 flex justify-end space-x-4">
+                        <button type="button" onclick="setState({view:'records', editRecord:null})" class="px-6 py-2.5 font-bold text-slate-600 hover:text-slate-800 transition">Cancel</button>
+                        <button type="submit" class="px-8 py-2.5 police-gradient text-white rounded-xl font-bold shadow-lg shadow-teal-900/20 hover:scale-[1.02] transition">
+                            Save Case Record
+                        </button>
                     </div>
                 </form>
             </div>
         `;
     };
 
-    const renderRecordsList = () => {
-        const filtered = state.records.filter(r => r.suspect_name.toLowerCase().includes(state.searchQuery.toLowerCase()));
-        return `
-            <div class="bg-white rounded-xl shadow-md overflow-hidden">
-                <div class="p-6 border-b flex justify-between items-center bg-gray-50">
-                    <h2 class="text-xl font-bold police-green-text">Criminal Registry</h2>
-                    <button onclick="state.view='add_record'; render();" class="px-4 py-2 police-green text-white rounded-lg text-sm font-bold">+ Register New</button>
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-left">
-                        <thead class="bg-gray-100 text-xs uppercase font-bold text-gray-600">
-                            <tr>
-                                <th class="px-6 py-4">Case ID</th>
-                                <th class="px-6 py-4">Suspect / Info</th>
-                                <th class="px-6 py-4">Offense</th>
-                                <th class="px-6 py-4">Address</th>
-                                <th class="px-6 py-4">Status</th>
-                                <th class="px-6 py-4 text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-gray-200">
-                            ${filtered.map(r => `
-                                <tr class="hover:bg-gray-50 transition">
-                                    <td class="px-6 py-4 font-mono text-sm">${r.case_id}</td>
-                                    <td class="px-6 py-4">
-                                        <div class="text-sm font-bold">${r.suspect_name}</div>
-                                        <div class="text-xs text-gray-500">${r.gender}, Age: ${r.age}</div>
-                                    </td>
-                                    <td class="px-6 py-4 text-sm">${r.offense}</td>
-                                    <td class="px-6 py-4 text-sm text-gray-500 truncate max-w-[150px]">${r.address}</td>
-                                    <td class="px-6 py-4">
-                                        <span class="px-2 py-1 text-xs font-bold rounded-full bg-yellow-100 text-yellow-800">${r.status}</span>
-                                    </td>
-                                    <td class="px-6 py-4 text-right space-x-2">
-                                        <button onclick="editRecord('${r.id}')" class="text-blue-600 hover:underline text-sm">Edit</button>
-                                        <button onclick="deleteRecord('${r.id}')" class="text-red-600 hover:underline text-sm">Delete</button>
-                                    </td>
-                                </tr>
-                            `).join('')}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        `;
+    const renderRecordsTable = (data) => `
+        <div class="overflow-x-auto">
+            <table class="w-full text-left">
+                <thead>
+                    <tr class="bg-slate-50 text-[10px] uppercase tracking-widest text-slate-500 font-bold">
+                        <th class="px-8 py-4">Suspect Information</th>
+                        <th class="px-8 py-4">Offense / Case ID</th>
+                        <th class="px-8 py-4">Address</th>
+                        <th class="px-8 py-4">Status</th>
+                        <th class="px-8 py-4 text-right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    ${data.map(r => `
+                        <tr class="hover:bg-slate-50/80 transition">
+                            <td class="px-8 py-5">
+                                <div class="font-bold text-slate-800">${r.fullname}</div>
+                                <div class="text-xs text-slate-500">${r.gender} • Age: ${r.age}</div>
+                            </td>
+                            <td class="px-8 py-5">
+                                <div class="text-sm font-semibold text-slate-700">${r.offense}</div>
+                                <div class="text-[10px] font-mono text-slate-400">${r.case_id}</div>
+                            </td>
+                            <td class="px-8 py-5">
+                                <div class="text-xs text-slate-500 max-w-[180px] line-clamp-2">${r.address}</div>
+                            </td>
+                            <td class="px-8 py-5">
+                                <span class="px-2.5 py-1 text-[10px] font-black uppercase rounded-lg bg-amber-100 text-amber-700">
+                                    ${r.status}
+                                </span>
+                            </td>
+                            <td class="px-8 py-5 text-right space-x-3">
+                                <button onclick="handleEdit('${r.id}')" class="text-teal-600 hover:text-teal-800 font-bold text-xs">Edit</button>
+                                <button onclick="deleteRecord('${r.id}')" class="text-red-400 hover:text-red-600 font-bold text-xs">Delete</button>
+                            </td>
+                        </tr>
+                    `).join('')}
+                    ${data.length === 0 ? '<tr><td colspan="5" class="p-10 text-center text-slate-400">No records found in database</td></tr>' : ''}
+                </tbody>
+            </table>
+        </div>
+    `;
+
+    window.handleEdit = (id) => {
+        const record = state.records.find(r => r.id == id);
+        setState({ view: 'edit_record', editRecord: record });
     };
 
-    // --- App Shell and Main Render ---
+    const RecordsView = () => `
+        <div class="flex flex-col space-y-6">
+            <div class="flex justify-between items-center">
+                <div>
+                    <h3 class="text-2xl font-bold text-slate-800">Registry</h3>
+                    <p class="text-sm text-slate-500">Managing ${state.records.length} active case files</p>
+                </div>
+                <button onclick="setState({view:'add_record'})" class="px-6 py-3 police-gradient text-white rounded-xl font-bold shadow-lg shadow-teal-900/20 flex items-center space-x-2">
+                    <span>+ New Registration</span>
+                </button>
+            </div>
+            <div class="bg-white rounded-2xl card-shadow overflow-hidden">
+                ${renderRecordsTable(state.records)}
+            </div>
+        </div>
+    `;
+
+    const LoginView = () => `
+        <div class="min-h-screen police-gradient flex items-center justify-center p-6">
+            <div class="bg-white w-full max-w-md rounded-3xl p-10 shadow-2xl text-center">
+                <div class="w-20 h-20 bg-teal-50 rounded-full flex items-center justify-center mx-auto mb-6 border-4 border-amber-400 shadow-inner text-2xl font-black text-teal-900">NPF</div>
+                <h1 class="text-2xl font-extrabold text-slate-800 mb-2">Moniya Division</h1>
+                <p class="text-slate-500 mb-8 font-medium">Command Record Management System</p>
+                <button onclick="fetchRecords(); setState({view:'dashboard'})" class="w-full py-4 police-gradient text-white rounded-2xl font-bold text-lg shadow-xl shadow-teal-900/30 hover:scale-[1.02] transition">
+                    Access System
+                </button>
+                <p class="mt-8 text-[10px] text-slate-400 font-bold uppercase tracking-widest">Authorized Personnel Only</p>
+            </div>
+        </div>
+    `;
+
+    // --- Main Rendering ---
     const render = () => {
         const app = document.getElementById('app');
-        if (['login', 'signup', 'forgot'].includes(state.view)) {
-            app.innerHTML = renderAuthScreen(state.view) + renderMessage() + renderLoadingOverlay();
-            setupAuthListener();
+        if (state.view === 'login') {
+            app.innerHTML = LoginView() + MessageComponent();
             return;
         }
 
         let content = '';
-        if (state.view === 'dashboard') content = `
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-                <div class="bg-white p-6 rounded-xl shadow border-l-4 border-police-green">
-                    <h3 class="text-gray-500 text-sm font-bold">Total Records</h3>
-                    <p class="text-3xl font-black">${state.records.length}</p>
-                </div>
-            </div>
-            ${renderRecordsList()}
-        `;
-        else if (state.view === 'records') content = renderRecordsList();
-        else if (state.view === 'add_record') content = renderRecordForm();
-        else if (state.view === 'edit_record') content = renderRecordForm(state.editRecord);
+        switch(state.view) {
+            case 'dashboard': content = Dashboard(); break;
+            case 'records': content = RecordsView(); break;
+            case 'add_record':
+            case 'edit_record': content = RecordForm(); break;
+        }
 
-        app.innerHTML = renderAppShell(content) + renderMessage() + renderLoadingOverlay();
+        app.innerHTML = Layout(content) + MessageComponent() + LoadingOverlay();
     };
 
-    // --- Helpers ---
-    window.editRecord = (id) => {
-        state.editRecord = state.records.find(r => r.id == id);
-        state.view = 'edit_record';
-        render();
-    };
-    
-    window.handleViewChange = (v) => { state.view = v; render(); };
-    window.handleSignout = () => { supabaseClient.auth.signOut(); };
-
-    // Placeholder functions to satisfy the shell
-    const renderAuthScreen = (m) => `<div class="bg-auth-image min-h-screen flex items-center justify-center">
-        <div class="bg-white p-10 rounded-xl shadow-2xl text-center">
-            <h1 class="text-2xl font-bold mb-4">NPF Moniya Division</h1>
-            <button onclick="supabaseClient.auth.signInWithPassword({email:'test@npf.gov.ng',password:'password123'})" class="police-green text-white px-6 py-2 rounded">Quick Login (Demo)</button>
+    const MessageComponent = () => state.message.text ? `
+        <div class="fixed bottom-10 left-1/2 -translate-x-1/2 px-6 py-3 rounded-2xl shadow-2xl text-white font-bold z-50 animate-bounce ${state.message.type === 'error' ? 'bg-red-500' : 'bg-teal-600'}">
+            ${state.message.text}
         </div>
-    </div>`;
-    const renderAppShell = (c) => `<div class="flex min-h-screen">
-        <nav class="w-64 police-green text-white p-6 hidden md:block">
-            <h2 class="font-black text-xl mb-10">NPF MONIYA</h2>
-            <div class="space-y-4">
-                <button onclick="handleViewChange('dashboard')" class="block w-full text-left font-bold">Dashboard</button>
-                <button onclick="handleViewChange('records')" class="block w-full text-left font-bold">Criminal Registry</button>
-                <button onclick="handleSignout()" class="block w-full text-left text-red-400 font-bold mt-10">Sign Out</button>
-            </div>
-        </nav>
-        <main class="flex-1 p-8 bg-gray-50">${c}</main>
-    </div>`;
-    const renderMessage = () => state.message.text ? `<div class="fixed bottom-5 right-5 bg-black text-white p-4 rounded shadow-lg z-50">${state.message.text}</div>` : '';
-    const renderLoadingOverlay = () => state.isLoading ? `<div class="fixed inset-0 bg-white/50 flex items-center justify-center z-50">Loading...</div>` : '';
+    ` : '';
 
-    initializeApp();
+    const LoadingOverlay = () => state.isLoading ? `
+        <div class="fixed inset-0 bg-slate-900/20 backdrop-blur-sm flex items-center justify-center z-[100]">
+            <div class="bg-white p-6 rounded-2xl shadow-xl font-bold flex items-center space-x-3">
+                <div class="w-5 h-5 border-4 border-teal-600 border-t-transparent rounded-full animate-spin"></div>
+                <span>Syncing with HQ...</span>
+            </div>
+        </div>
+    ` : '';
+
+    // Init
+    render();
+
 </script>
 </body>
 </html>
